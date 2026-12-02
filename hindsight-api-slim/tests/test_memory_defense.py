@@ -1112,6 +1112,34 @@ def test_redact_document_body_preserves_technical_values_and_scrubs_cards() -> N
     assert out == technical + "card: [REDACTED:credit_card]"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, DefenseAction.REDACT),
+        ({"enabled": False, "rules": [{"on": "sensitive_data", "action": "block"}]}, DefenseAction.REDACT),
+        ({"enabled": True, "rules": [{"on": "sensitive_data", "action": "allow"}]}, DefenseAction.REDACT),
+        (
+            {"enabled": True, "rules": [{"on": "sensitive_data", "action": "block", "exclude": ["credit_card"]}]},
+            DefenseAction.BLOCK,
+        ),
+        ({"enabled": True, "rules": [{"on": "sensitive_data", "action": "block"}]}, DefenseAction.BLOCK),
+    ],
+)
+async def test_required_redaction_covers_saved_policies_and_full_documents(raw, expected, regex_defense):
+    from dataclasses import replace
+
+    from hindsight_api.engine.retain.orchestrator import redact_document_body
+    from hindsight_api.extensions.memory_defense import retain_policy
+
+    config = replace(_defense_config(raw), require_sensitive_data_redaction=True)
+    content = "Account 4111 1111 1111 1111."
+    decision = await regex_defense.screen(
+        policy=retain_policy(config), bank_id="example", document_id=None, content=content, tags=[]
+    )
+    assert decision.action is expected
+    assert redact_document_body(content, config) == "Account [REDACTED:credit_card]."
+
+
 def test_redact_document_body_scrubs_when_the_policy_redacts():
     from hindsight_api.engine.retain.orchestrator import redact_document_body
 

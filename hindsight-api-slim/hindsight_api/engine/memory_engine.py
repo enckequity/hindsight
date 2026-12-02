@@ -3733,6 +3733,10 @@ class MemoryEngine(MemoryEngineInterface):
         # env var is unset.
         loaded = load_extension("MEMORY_DEFENSE", MemoryDefenseExtension, context=self._ext_ctx)
         if loaded is not None:
+            if config.require_sensitive_data_redaction and type(loaded) is not MemoryDefenseRegexExtension:
+                raise ValueError(
+                    "Server-required sensitive_data redaction requires the built-in regex defense extension"
+                )
             self._memory_defense: MemoryDefenseExtension = loaded
         else:
             regex_defense = MemoryDefenseRegexExtension({})

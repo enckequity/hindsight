@@ -31,6 +31,7 @@ from hindsight_api.config import (
 )
 from hindsight_api.engine.response_models import MentalModelTrigger, ReflectDefaultOptions
 from hindsight_api.engine.schema import fq_table
+from hindsight_api.extensions.memory_defense import parse_policy, require_sensitive_data_rule
 from hindsight_api.extensions.tenant import TenantExtension
 from hindsight_api.models import RequestContext
 
@@ -40,6 +41,14 @@ if TYPE_CHECKING:
     from hindsight_api.engine.db.base import DatabaseBackend
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_required_redaction(updates: dict[str, Any]) -> None:
+    # Removing an override inherits the operator minimum.
+    if updates.get("memory_defense") is not None:
+        policy = parse_policy(updates["memory_defense"])
+        if policy != require_sensitive_data_rule(policy):
+            raise ValueError("The server requires sensitive_data redaction or blocking for every pattern")
 
 
 class BankConfigPersistenceConflictError(ValueError):
@@ -575,6 +584,9 @@ class ConfigResolver:
         # instead of tripping a structural validator with a confusing message.
         _validate_config_value_types(normalized_updates)
 
+        if self._global_config.require_sensitive_data_redaction:
+            _validate_required_redaction(normalized_updates)
+
         # Validate entity_labels structure
         if "entity_labels" in normalized_updates and normalized_updates["entity_labels"] is not None:
             from .engine.retain.entity_labels import parse_entity_labels
@@ -607,6 +619,8 @@ class ConfigResolver:
                 try:
                     normalized_overrides = normalize_config_dict(strategy_overrides)
                     _validate_config_value_types(normalized_overrides)
+                    if self._global_config.require_sensitive_data_redaction:
+                        _validate_required_redaction(normalized_overrides)
                     # The type check above only sees "str | list"; a strategy's default scopes are
                     # stamped onto its items, so they need the same shape check as the top level.
                     if normalized_overrides.get("default_observation_scopes") is not None:

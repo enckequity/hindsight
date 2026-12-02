@@ -15,8 +15,12 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from hindsight_api.extensions.base import Extension
+
+if TYPE_CHECKING:
+    from hindsight_api.config import HindsightConfig
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +145,26 @@ def parse_policy(raw: dict | None) -> DefensePolicy:
         enabled=bool(raw.get("enabled", False)),
         rules=tuple(rules),
     )
+
+
+def require_sensitive_data_rule(policy: DefensePolicy) -> DefensePolicy:
+    """Apply the server minimum after all tenant, bank and strategy overrides."""
+    minimum = PolicyRule(on="sensitive_data", action=DefenseAction.REDACT)
+    if not policy.enabled:
+        return DefensePolicy(enabled=True, rules=(minimum,))
+    for index, rule in enumerate(policy.rules):
+        if rule.on == "sensitive_data":
+            if rule.action in (DefenseAction.REDACT, DefenseAction.BLOCK) and not rule.exclude:
+                return policy
+            if rule.action is DefenseAction.BLOCK:
+                minimum = PolicyRule(on="sensitive_data", action=DefenseAction.BLOCK)
+            return DefensePolicy(enabled=True, rules=(*policy.rules[:index], minimum, *policy.rules[index + 1 :]))
+    return DefensePolicy(enabled=True, rules=(*policy.rules, minimum))
+
+
+def retain_policy(config: HindsightConfig) -> DefensePolicy:
+    policy = parse_policy(config.memory_defense)
+    return require_sensitive_data_rule(policy) if config.require_sensitive_data_redaction else policy
 
 
 # ASCII token boundaries.

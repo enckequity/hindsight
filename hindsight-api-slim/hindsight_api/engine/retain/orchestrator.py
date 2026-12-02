@@ -21,7 +21,7 @@ from ...extensions.memory_defense import (
     DefenseDecision,
     MemoryDefenseExtension,
     apply_redaction,
-    parse_policy,
+    retain_policy,
 )
 from ...extensions.operation_validator import (
     RetainFactsContext,
@@ -213,7 +213,7 @@ def redact_document_body(body: str, config: Any) -> str:
     # and hide that screening had been skipped first. It also made the large-batch
     # path (the only caller) diverge from the small-batch path, which has always let
     # the same error propagate.
-    policy = parse_policy(config.memory_defense)
+    policy = retain_policy(config)
     if not policy.enabled:
         return body
     rule = next((r for r in policy.rules if r.on == "sensitive_data"), None)
@@ -1848,7 +1848,7 @@ async def retain_batch(
     # object at this point (see _retain_batch_async_internal). On a non-allow
     # decision we redact in place or drop the item, and fire a
     # memory_defense.triggered webhook when one is configured.
-    _policy = parse_policy(config.memory_defense)
+    _policy = retain_policy(config)
     _blocked_violations: list[BlockedViolation] = []
     original_count = len(contents)
     surviving_indices: list[int] | None = None

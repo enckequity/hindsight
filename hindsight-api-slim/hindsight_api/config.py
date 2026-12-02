@@ -849,6 +849,7 @@ ENV_MCP_STATELESS = "HINDSIGHT_API_MCP_STATELESS"
 ENV_MCP_INSTRUCTIONS = "HINDSIGHT_API_MCP_INSTRUCTIONS"
 ENV_MCP_SERVER_INSTRUCTIONS = "HINDSIGHT_API_MCP_SERVER_INSTRUCTIONS"
 ENV_MCP_AUTH_TOKEN = "HINDSIGHT_API_MCP_AUTH_TOKEN"
+ENV_REQUIRE_SENSITIVE_DATA_REDACTION = "HINDSIGHT_API_REQUIRE_SENSITIVE_DATA_REDACTION"
 ENV_ENABLE_BANK_CONFIG_API = "HINDSIGHT_API_ENABLE_BANK_CONFIG_API"
 ENV_ENABLE_BANK_LLM_HEALTH = "HINDSIGHT_API_ENABLE_BANK_LLM_HEALTH"
 ENV_ENABLE_DRY_RUN_EXTRACT = "HINDSIGHT_API_ENABLE_DRY_RUN_EXTRACT"
@@ -4219,6 +4220,7 @@ class HindsightConfig:
     # Memory Defense policy (dict matching DefensePolicy schema — validated on write)
     # None = Memory Defense disabled / not configured for this bank
     memory_defense: dict | None
+    require_sensitive_data_redaction: bool  # server-only
 
     # Reflect agent settings
     reflect_mission: str | None
@@ -6251,6 +6253,7 @@ class HindsightConfig:
             entity_labels=None,
             entities_allow_free_form=True,
             memory_defense=None,
+            require_sensitive_data_redaction=_parse_boolean_env(ENV_REQUIRE_SENSITIVE_DATA_REDACTION, False),
             # Database migrations
             run_migrations_on_startup=os.getenv(ENV_RUN_MIGRATIONS_ON_STARTUP, "true").lower() == "true",
             migration_isolation=_parse_migration_isolation(),

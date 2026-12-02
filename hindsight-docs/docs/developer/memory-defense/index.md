@@ -20,8 +20,8 @@ Memory Defense is configured per bank via the bank's `memory_defense` config fie
 
 The open-source version implements the `sensitive_data` rule with two possible actions:
 
-- **`redact`** â€” replace each matched secret with a `[REDACTED:type]` marker and store the scrubbed memory.
-- **`block`** â€” drop any item that contains a match. If every item in a retain request is blocked, the call returns `422`.
+- **`redact`** — replace each matched secret with a `[REDACTED:type]` marker and store the scrubbed memory.
+- **`block`** — drop any item that contains a match. If every item in a retain request is blocked, the call returns `422`.
 
 A minimal policy:
 
@@ -62,7 +62,7 @@ Set `HINDSIGHT_API_REQUIRE_SENSITIVE_DATA_REDACTION=true` on every API server an
 
 ## Notifications
 
-When an item is redacted or blocked, Hindsight fires a [`memory_defense.triggered` webhook](../api/webhooks.mdx#memory_defensetriggered) if a webhook on the bank is subscribed to that event type. The payload reports the action taken, the document ID, and which redaction patterns matched â€” useful for routing security alerts to a SIEM or Slack. Clean items fire no event.
+When an item is redacted or blocked, Hindsight fires a [`memory_defense.triggered` webhook](../api/webhooks.mdx#memory_defensetriggered) if a webhook on the bank is subscribed to that event type. The payload reports the action taken, the document ID, and which redaction patterns matched — useful for routing security alerts to a SIEM or Slack. Clean items fire no event.
 
 The same redact/block decisions are also recorded as `memory_defense` entries in the [audit log](../configuration.mdx#audit-logging) (when audit logging is enabled), with the action and matched pattern labels in the entry metadata.
 

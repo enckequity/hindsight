@@ -2,7 +2,7 @@
 Configuration resolution with hierarchical overrides.
 
 Resolves config values through the hierarchy:
-  Global (env vars) → Tenant config (via extension) → Bank config (database)
+  Global (env vars) â†’ Tenant config (via extension) â†’ Bank config (database)
 
 Config values are resolved on every request to ensure consistency across
 multiple API servers.
@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 
 
 def _validate_required_redaction(updates: dict[str, Any]) -> None:
+    if "require_sensitive_data_redaction" in updates:
+        raise ValueError("Cannot override the server-level require_sensitive_data_redaction setting")
     # Removing an override inherits the operator minimum.
     if updates.get("memory_defense") is not None:
         policy = parse_policy(updates["memory_defense"])
@@ -152,7 +154,7 @@ def _validate_projected_bank_config(
     """Validate the whole configuration an update would leave committed.
 
     Every constraint here spans more than one field, so it can only be checked
-    against the complete projected state — never against the update alone.
+    against the complete projected state â€” never against the update alone.
     """
     projected = dict(current_overrides)
     for key, value in normalized_updates.items():
@@ -198,7 +200,7 @@ class ConfigResolver:
     async def _resolve_tenant_overrides(self, scope: str, context: RequestContext | None = None) -> dict[str, Any]:
         """Tenant-level overrides to apply on top of the global config.
 
-        Returns only the fields the tenant actually overrides — the global config is
+        Returns only the fields the tenant actually overrides â€” the global config is
         the base *object*, not a dict we rebuild per request. ``scope`` names the
         caller (a bank id, or a description of a bulk resolve) for log messages only;
         tenant config is per-request, not per-bank.
@@ -225,7 +227,7 @@ class ConfigResolver:
         ``copy.copy`` rather than ``asdict()`` + ``HindsightConfig(**dict)``: the config
         has 400+ fields and resolution is per-request, so deep-walking the whole tree to
         produce what is only ever used as a shallow copy dominated the recall hot path
-        (see #4209). A shallow copy is also *more* correct — ``asdict()`` flattened the
+        (see #4209). A shallow copy is also *more* correct â€” ``asdict()`` flattened the
         nested member dataclasses (``llm_members`` and friends) into plain dicts, which
         the old code then had to restore field by field.
 
@@ -290,7 +292,7 @@ class ConfigResolver:
 
         ``cached`` defaults to True because this is ALSO on the hot path: ``recall_async`` and
         ``retain_batch_async`` call it per request, and forcing a read there costs a pool acquire
-        each time — which is more than the query it carries, since the pool runs five
+        each time â€” which is more than the query it carries, since the pool runs five
         ``set_config`` calls on checkout.
 
         The endpoint a user reads a bank's config back through passes ``cached=False``, and must:
@@ -508,7 +510,7 @@ class ConfigResolver:
 
         Permission hooks run here, once per request. Cross-field constraints are
         checked here too, so an invalid update is rejected before the bank is
-        created — but they are checked again inside ``_persist_bank_config``,
+        created â€” but they are checked again inside ``_persist_bank_config``,
         which is where the result is actually guaranteed.
 
         Args:
@@ -632,7 +634,7 @@ class ConfigResolver:
 
         # Validate consolidation_strategies: the config type is a plain list, so
         # without this a typo ("scope" for "scopes", a string where the tag list
-        # belongs) is stored happily and then ignored for the life of the bank —
+        # belongs) is stored happily and then ignored for the life of the bank â€”
         # the strategy simply never applies, with nothing to show why.
         if normalized_updates.get("consolidation_strategies") is not None:
             _validate_consolidation_strategies(normalized_updates["consolidation_strategies"])
@@ -717,7 +719,7 @@ class ConfigResolver:
         async with self._backend.transaction() as conn:
             # The lock is what serializes writers; it also settles whether the
             # bank exists. Bank lifecycle belongs to MemoryEngine, so a missing
-            # row means a caller skipped the engine's provisioning step — fail
+            # row means a caller skipped the engine's provisioning step â€” fail
             # loudly rather than update nothing and report success.
             row = await conn.fetchrow(
                 f"""
@@ -762,7 +764,7 @@ class ConfigResolver:
 
         No row lock here, unlike _persist_bank_config: this single statement
         already blocks on the lock a concurrent config write holds, and the
-        state it leaves — no overrides at all — cannot violate a cross-field
+        state it leaves â€” no overrides at all â€” cannot violate a cross-field
         constraint, so there is nothing to re-validate.
 
         Args:
@@ -885,7 +887,7 @@ def _validate_consolidation_strategies(value: Any) -> None:
     Shape only: an incomplete draft (a rule with no tags yet, a strategy with no
     setting) is accepted, because the control plane saves strategies as typed and
     consolidation ignores the unusable ones. What is rejected is what could only
-    be a mistake — an entry that is not an object, an unknown key, a tag list that
+    be a mistake â€” an entry that is not an object, an unknown key, a tag list that
     is not a list of strings, an unknown tags_match.
     """
     from pydantic import ValidationError
@@ -933,7 +935,7 @@ def _coerce_stored_bank_overrides(bank_id: str, overrides: dict[str, Any], where
     "expected string or bytes-like object, got 'dict'"), so the bank's
     consolidation never recovers on its own (issue #3218).
 
-    String fields are JSON-encoded, which preserves the author's intent — the
+    String fields are JSON-encoded, which preserves the author's intent â€” the
     structure still reaches the prompt, as text. Anything else is dropped so the
     bank falls back to the tenant/global value rather than wedging.
 

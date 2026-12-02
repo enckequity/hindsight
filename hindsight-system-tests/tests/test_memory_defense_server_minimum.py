@@ -31,6 +31,7 @@ async def test_server_redacts_by_default_and_rejects_weaker_overrides(client, ll
         {"memory_defense": weaker},
         {"retain_strategies": {"ordinary": {"memory_defense": weaker}}},
         {"require_sensitive_data_redaction": False},
+        {"retain_strategies": {"ordinary": {"require_sensitive_data_redaction": False}}},
     ):
         with pytest.raises(ApiException) as error:
             await client.banks.update_bank_config(bank_id, {"updates": updates})

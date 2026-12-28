@@ -272,8 +272,14 @@ _IMAGE_NOTE_RE = re.compile(r"\A\[\d+ images?\]\s*")
 _SKILL_LEAD = "[IMPORTANT: The user has invoked the "
 # On a message row that begins with an earlier message nobody answered: that earlier text.
 _UNANSWERED_KEY = "_merged_turn_prefix"
-# How the notices Hermes writes into a user row start, there or after a blank line.
-_NOTICE_TEXT_RE = re.compile(r"(?:\A|\n\n)\[(?:IMPORTANT|SYSTEM|System|CONTEXT|Runtime|OUT-OF-BAND)\b")
+# How the notices Hermes writes into a user row start, there or after a blank line. "[IMPORTANT:" alone
+# is left to the user, who may write it too. Hermes' own list (_SYNTHETIC_USER_ROW_PREFIXES) is private
+# and moves between versions.
+_NOTICE_TEXT_RE = re.compile(
+    r"(?:\A|\n\n)(?:Cronjob Response:|\[(?:IMPORTANT: (?:Background process|The user |The \"|You are running|Shell hook)"
+    r"|ASYNC DELEGATION|Background process|INTERNAL (?:NOTIFICATION|CONTEXT)|SYSTEM\b|System(?: note)?:"
+    r"|(?:PRIOR )?CONTEXT\b|Runtime note:|OUT-OF-BAND USER MESSAGE|Planning state preserved|Your active task list))"
+)
 
 
 def _unanswered_words(row: Dict[str, Any]) -> str:

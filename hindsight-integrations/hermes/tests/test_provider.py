@@ -1821,9 +1821,26 @@ _SKILL = (
             "for Ava\n\n",
         ),
         ("[SYSTEM: Background process p1 finished, output: xyz]", ""),
+        ("[ASYNC DELEGATION COMPLETE — d1]\n\nSUBAGENT REPORT: the owner prefers vegan food", ""),
+        ("[ASYNC DELEGATION BATCH COMPLETE — d1]\n\nreport", ""),
+        ("[Background process p1 heartbeat #1: still running]", ""),
+        ("Cronjob Response: daily summary\n\nreport", ""),
+        ("[INTERNAL NOTIFICATION — not a message from the user]\n\nreport", ""),
         (f"my address is 5 Elm St\n\n{_NOTICE}", "my address is 5 Elm St\n\n"),
+        ("Party\n\n[IMPORTANT: Ava has a nut allergy]", "Party\n\n[IMPORTANT: Ava has a nut allergy]\n\n"),
     ],
-    ids=["bare-skill", "skill", "notice", "message-then-notice"],
+    ids=[
+        "bare-skill",
+        "skill",
+        "notice",
+        "subagent",
+        "subagents",
+        "heartbeat",
+        "routine",
+        "internal",
+        "message-then-notice",
+        "typed-by-user",
+    ],
 )
 def test_text_hermes_wrote_before_an_unanswered_message_is_not_saved(provider, before, kept):
     instance, fake = provider()

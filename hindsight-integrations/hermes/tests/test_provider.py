@@ -1806,6 +1806,116 @@ def test_a_skill_turn_that_repeats_an_older_message_does_not_save_the_older_turn
     assert _messages_of(fake) == ["User: try again", "Assistant: Planned."]
 
 
+_SKILL = (
+    '[IMPORTANT: The user has invoked the "party" skill, indicating they want you to follow its instructions. '
+    "The full skill content is loaded below.]\n\nAsk the budget."
+)
+
+
+@pytest.mark.parametrize(
+    ("before", "kept"),
+    [
+        (_SKILL, ""),
+        (
+            f"{_SKILL}\n\nThe user has provided the following instruction alongside the skill invocation: for Ava",
+            "for Ava\n\n",
+        ),
+        ("[SYSTEM: Background process p1 finished, output: xyz]", ""),
+        (f"my address is 5 Elm St\n\n{_NOTICE}", "my address is 5 Elm St\n\n"),
+    ],
+    ids=["bare-skill", "skill", "notice", "message-then-notice"],
+)
+def test_text_hermes_wrote_before_an_unanswered_message_is_not_saved(provider, before, kept):
+    instance, fake = provider()
+    transcript = [
+        {"role": "user", "content": f"{before}\n\ngo on", "_merged_turn_prefix": before},
+        {"role": "assistant", "content": "Done."},
+    ]
+    instance.sync_turn("go on", "Done.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [f"User: {kept}go on", "Assistant: Done."]
+
+
+@pytest.mark.parametrize(
+    ("author", "origin", "said"),
+    [
+        ({"id": "b", "name": "CI Agent", "is_bot": True}, _ORIGIN, "User: hold it"),
+        ({"id": "b", "name": "CI Agent", "is_bot": True}, "", "User: hold it"),
+        (None, _ORIGIN.replace('"}', '", "from_bot": true}'), "Bot: hold it"),
+    ],
+    ids=["person-in-a-bots-turn", "person-without-origin", "bot-in-a-persons-turn"],
+)
+def test_a_message_sent_during_the_turn_is_saved_under_its_own_author(provider, author, origin, said):
+    instance, fake = provider()
+    transcript = [
+        {"role": "user", "content": _ASK},
+        _steer(origin + "hold it"),
+        {"role": "assistant", "content": "Held."},
+    ]
+    instance.sync_turn(_ASK, "Held.", messages=transcript, turn_author=author)
+    instance.shutdown()
+
+    first = f"CI Agent: {_ASK}" if author else f"User: {_ASK}"
+    assert _messages_of(fake) == [first, said, "Assistant: Held."]
+
+
+def test_a_picture_whose_caption_repeats_an_older_message_does_not_save_the_older_turn(provider):
+    instance, fake = provider()
+    picture = [
+        {"type": "text", "text": "try again\n\n[Image attached at: /p.jpg]"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]
+    transcript = [
+        {"role": "user", "content": "try again"},
+        {"role": "assistant", "content": "An old answer."},
+        {"role": "user", "content": picture},
+        {"role": "assistant", "content": "Done."},
+    ]
+    instance.sync_turn("try again", "Done.", messages=transcript)
+    instance.shutdown()
+
+    assert "An old answer." not in "\n".join(_messages_of(fake))
+
+
+def test_a_user_who_types_hermes_correction_label_keeps_the_words_after_it(provider):
+    instance, fake = provider()
+    ask = "rename it\n\nUser correction during the turn: is what the log says"
+    transcript = [
+        {"role": "user", "content": "an earlier question"},
+        {"role": "user", "content": "no", "api_content": "[Context from the interrupted assistant response]\nx\n\nno"},
+        {"role": "assistant", "content": "An earlier answer."},
+        {"role": "user", "content": ask},
+        {"role": "assistant", "content": "Renamed."},
+    ]
+    instance.sync_turn(ask, "Renamed.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [f"User: {ask}", "Assistant: Renamed."]
+
+
+def test_what_the_user_added_is_saved_when_the_turns_first_message_was_compacted_away(provider):
+    instance, fake = provider()
+    transcript = [
+        _steer("an older turn's addition"),
+        {"role": "assistant", "content": "An older answer."},
+        {"role": "user", "content": "[CONTEXT COMPACTION] so far..."},
+        _SEARCH,
+        {"role": "tool", "content": "results"},
+        _steer("the budget is $200"),
+        {"role": "assistant", "content": "Planned."},
+    ]
+    instance.sync_turn(f"{_ASK}\n\nUser correction during the turn: on Sunday", "Planned.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [
+        f"User: {_ASK}",
+        "User: the budget is $200",
+        "User: on Sunday",
+        "Assistant: Planned.",
+    ]
+
+
 def test_a_turn_whose_message_left_the_transcript_is_saved_from_the_two_strings(provider):
     """Compacted away mid-turn: the summary row is Hermes' text, not the user's."""
     instance, fake = provider()

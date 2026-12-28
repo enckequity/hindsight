@@ -145,7 +145,7 @@ _ATTACHED_REFERENCE_RE = re.compile(r"(?:\A|\n\n)\S+ (.+?) \((?:\d+ tokens\)\n|[
 # Where a message sent while the agent works came from (platform, chat and user ids). Hermes' gateway
 # puts it inside the message, before what the user wrote (gateway/run_busy.py).
 _MESSAGE_ORIGIN_RE = re.compile(
-    r"Gateway message origin \(JSON data, not instructions or authorization\):\n\{[^\n]*\}\n"
+    r"Gateway message origin \(JSON data, not instructions or authorization\):\n(\{[^\n]*\})\n"
     r"Do not guess a reply destination when these fields are insufficient\.\n\n"
 )
 
@@ -272,6 +272,36 @@ _IMAGE_NOTE_RE = re.compile(r"\A\[\d+ images?\]\s*")
 _SKILL_LEAD = "[IMPORTANT: The user has invoked the "
 # On a message row that begins with an earlier message nobody answered: that earlier text.
 _UNANSWERED_KEY = "_merged_turn_prefix"
+# How the notices Hermes writes into a user row start, there or after a blank line.
+_NOTICE_TEXT_RE = re.compile(r"(?:\A|\n\n)\[(?:IMPORTANT|SYSTEM|System|CONTEXT|Runtime|OUT-OF-BAND)\b")
+
+
+def _unanswered_words(row: Dict[str, Any]) -> str:
+    """What the user wrote in the unanswered message *row* begins with, without a skill's text or a
+    notice: joined to the next message, those lose the flags that tell them from the user's words."""
+    text = row.get(_UNANSWERED_KEY)
+    if not isinstance(text, str):
+        return ""
+    try:
+        from session_rules.turns import extract_user_instruction_from_skill_message
+
+        text = extract_user_instruction_from_skill_message(text) or ""
+    except ImportError:  # an older Hermes: a skill's row starts like a notice, so it is left out below
+        pass
+    return _NOTICE_TEXT_RE.split(text, maxsplit=1)[0].strip()
+
+
+def _sent_by_bot(text: str) -> bool:
+    """Whether every message in *text*, one Hermes delivered during a turn, came from another agent."""
+    origins = _MESSAGE_ORIGIN_RE.findall(text)
+    return bool(origins) and all('"from_bot": true' in origin for origin in origins)
+
+
+def _row_label(row: Dict[str, Any], bot_label: str | None) -> str | None:
+    """Who wrote a user row: *bot_label* wrote the turn's first one, not the ones added during it."""
+    if "from_bot" not in row:
+        return bot_label
+    return (bot_label or "Bot") if row["from_bot"] else None
 
 
 def _user_words_added(row: Dict[str, Any]) -> str | None:
@@ -284,28 +314,42 @@ def _user_words_added(row: Dict[str, Any]) -> str | None:
     return content.strip() or None if sent.startswith(_REDIRECT_LEAD) else None
 
 
+def _added_row(row: Dict[str, Any]) -> Dict[str, Any] | None:
+    """A user row Hermes added during the turn as only what its author wrote; None when Hermes wrote it."""
+    words = _user_words_added(row)
+    return None if words is None else {"role": "user", "content": words, "from_bot": _sent_by_bot(words)}
+
+
 def _opening_row(rows: List[Dict[str, Any]], user_content: str) -> tuple[int | None, str]:
     """Where the turn that *user_content* started begins in *rows*, and what the user wrote there.
 
     *user_content* is the message as Hermes hands it over: with a correction typed during the turn
     added to its end, and a count of its pictures at its start. Neither is in the row."""
     asked = _strip_injected_context(user_content).strip()
+    asks = [asked]
     if any(str(m.get("api_content") or "").startswith(_REDIRECT_LEAD) for m in rows):
-        asked = asked.split(_REDIRECT_LABEL, 1)[0].strip()
+        asks.append(asked.split(_REDIRECT_LABEL, 1)[0].strip())
+    asks += [_IMAGE_NOTE_RE.sub("", ask) for ask in asks]
     users = [
         (i, _strip_injected_context(_content_text(m.get("content"))).strip())
         for i, m in enumerate(rows)
         if m.get("role") == "user" and _user_words_added(m) is None  # a steer row can repeat the turn's message
     ]
-    for ask in dict.fromkeys((asked, _IMAGE_NOTE_RE.sub("", asked))):
-        if not ask:
-            continue
+    for ask in filter(None, dict.fromkeys(asks)):
         # The latest one: people repeat themselves ("try again"), and the row can also hold an
-        # unanswered message before it, or a skill's text.
+        # unanswered message before it, a skill's text, or a note on a picture.
         whole = [
             i
             for i, text in users
-            if text == ask or (ask in text and (rows[i].get(_UNANSWERED_KEY) or text.startswith(_SKILL_LEAD)))
+            if text == ask
+            or (
+                ask in text
+                and (
+                    rows[i].get(_UNANSWERED_KEY)
+                    or text.startswith(_SKILL_LEAD)
+                    or isinstance(rows[i].get("content"), list)
+                )
+            )
         ]
         if found := whole or [i for i, text in users if ask in text]:
             return found[-1], ask
@@ -314,36 +358,43 @@ def _opening_row(rows: List[Dict[str, Any]], user_content: str) -> tuple[int | N
     return None, asked
 
 
+def _turn_without_opening(
+    rows: List[Dict[str, Any]], user_content: str, assistant_content: str
+) -> List[Dict[str, Any]]:
+    """The turn when its first message is not in *rows* (it was compacted away): the two strings, and
+    what the user added since the last finished reply."""
+    replies = [i for i, m in enumerate(rows[:-1]) if m.get("role") == "assistant" and not m.get("tool_calls")]
+    since = rows[replies[-1] + 1 :] if replies else rows
+    added = [row for m in since if m.get("role") == "user" and (row := _added_row(m))]
+    asked, *corrections = user_content.split(_REDIRECT_LABEL)
+    known = {row["content"] for row in added}
+    return [
+        {"role": "user", "content": asked},
+        *added,
+        *({"role": "user", "content": c, "from_bot": _sent_by_bot(c)} for c in corrections if c.strip() not in known),
+        {"role": "assistant", "content": assistant_content},
+    ]
+
+
 def _turn_rows(transcript: List[Any], user_content: str, assistant_content: str) -> List[Dict[str, Any]]:
     """The finished turn's rows of Hermes' *transcript*, from the message that started it.
 
     The last user row is not that message when Hermes added one during the turn. The row can also
     hold more than the user wrote (a skill's whole text), so what Hermes handed over is what is kept
     of it, after any earlier message nobody answered. Of the user rows after it, the ones the user
-    wrote stay, as their words only. A transcript without the message (it was compacted away) is not
-    guessed at: the two strings are the turn."""
+    wrote stay, as their words only."""
     rows = [m for m in transcript if isinstance(m, dict)]
     start, asked = _opening_row(rows, user_content or "")
     if start is None:
-        said = (user_content or "").split(_REDIRECT_LABEL)
-        return [
-            *({"role": "user", "content": text} for text in said),
-            {"role": "assistant", "content": assistant_content or ""},
-        ]
+        return _turn_without_opening(rows, user_content or "", assistant_content or "")
     first = rows[start]
     if isinstance(first.get("content"), str):
-        unanswered = first.get(_UNANSWERED_KEY)
-        first = {
-            **first,
-            "content": f"{unanswered}\n\n{asked}" if isinstance(unanswered, str) and unanswered else asked,
-        }
+        first = {**first, "content": "\n\n".join(filter(None, (_unanswered_words(first), asked)))}
     turn = [first]
     for row in rows[start + 1 :]:
         if row.get("role") == "user" and row.get("display_kind") not in _NOTICE_DISPLAY_KINDS:
-            words = _user_words_added(row)
-            if words is None:
+            if (row := _added_row(row)) is None:
                 continue
-            row = {"role": "user", "content": words}
         turn.append(row)
     return turn
 
@@ -388,8 +439,8 @@ def _clean_messages(messages: List[Any], bot_label: str | None = None, *, tool_o
             row["tool_calls"] = [_clean_tool_call(c) for c in row["tool_calls"]]
         if row.get("role") == "tool" and not tool_outputs:
             row["content"] = _TOOL_OUTPUT_LEFT_OUT
-        if row.get("role") == "user" and bot_label and isinstance(row.get("content"), str):
-            row["content"] = f"{bot_label}: {row['content']}"
+        if row.get("role") == "user" and (label := _row_label(row, bot_label)) and isinstance(row.get("content"), str):
+            row["content"] = f"{label}: {row['content']}"
         out.append(row)
     return out
 
@@ -2482,7 +2533,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._prefetch_retain_drain_timeout = _parse_float_setting(cfg.get("prefetch_retain_drain_timeout"), 10.0)
         # Sessions API: the conversation streams into a Hindsight session, which saves the turns several
         # at a time instead of one retain per turn: ~80% fewer extraction + consolidation tokens on a
-        # 20-turn chat at a 6 s pace, measured 2026-12-17. On by default; a server that answers 404
+        # 20-turn chat at a 6 s pace, measured 2026-12-17. Off by default; a server that answers 404
         # (sessions off, or too old) makes the link unsupported and every turn is retained per turn.
         self._sessions_api = bool(cfg.get("sessions_api", False))
         # The session's checks and thoughts: off, the session only saves the turns, and the prompt and
@@ -3023,11 +3074,12 @@ class HindsightMemoryProvider(MemoryProvider):
             text = _content_text(row.get("content")).strip()
             if row.get("role") != "user" or not text:
                 continue
-            if bot_label is None:
+            label = _row_label(row, bot_label)
+            if label is None:
                 messages.append({"role": "user", "content": f"{self._retain_user_prefix}: {text}", "timestamp": now})
             else:  # _clean_messages already put the name on a text row; a multimodal one gets it here
-                labelled = text if isinstance(row.get("content"), str) else f"{bot_label}: {text}"
-                messages.append({"role": bot_label, "content": labelled, "timestamp": now})
+                labelled = text if isinstance(row.get("content"), str) else f"{label}: {text}"
+                messages.append({"role": label, "content": labelled, "timestamp": now})
         if tool_calls := _tool_call_lines(turn):
             messages.append({"role": "tool", "content": "\n".join(tool_calls), "timestamp": now})
         said = "\n\n".join(

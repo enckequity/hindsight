@@ -84,6 +84,17 @@ def _atomic_json_write(path, data, mode=0o600) -> None:
     os.chmod(path, mode)
 
 
+def _extract_skill_instruction(content):
+    """Hermes' own, for a single skill: the instruction, None for a bare call, other text unchanged."""
+    if not content.startswith("[IMPORTANT: The user has invoked the "):
+        return content
+    return (
+        content.rpartition("alongside the skill invocation: ")[2]
+        if "alongside the skill invocation: " in content
+        else None
+    )
+
+
 def _install_hermes_stubs(hermes_home: Path) -> None:
     def module(name: str, **attrs) -> None:
         mod = types.ModuleType(name)
@@ -100,6 +111,8 @@ def _install_hermes_stubs(hermes_home: Path) -> None:
     )
     module("agent.secret_scope", get_secret=_get_secret, UnscopedSecretError=UnscopedSecretError)
     module("agent.async_utils", safe_schedule_threadsafe=_safe_schedule_threadsafe)
+    module("session_rules")
+    module("session_rules.turns", extract_user_instruction_from_skill_message=_extract_skill_instruction)
     module("hermes_cli")
     module("hermes_cli.config", cfg_get=_cfg_get, save_config=lambda *a, **k: None)
     module("hermes_cli.secret_prompt", masked_secret_prompt=lambda label="": "")

@@ -276,7 +276,9 @@ _UNANSWERED_KEY = "_merged_turn_prefix"
 # is left to the user, who may write it too. Hermes' own list (_SYNTHETIC_USER_ROW_PREFIXES) is private
 # and moves between versions.
 _NOTICE_TEXT_RE = re.compile(
-    r"(?:\A|\n\n)(?:Cronjob Response:|\[(?:IMPORTANT: (?:Background process|The user |The \"|You are running|Shell hook)"
+    r"(?:\A|\n\n)(?:Cronjob Response:|\[(?:IMPORTANT: (?:Background process|\d+ background (?:process|subagent)|[Ww]atch(?: |-)(?:pattern|flood)"
+    r"|The user |The \"|The following skill\(s\) were listed|You are running|this is a one-shot run"
+    r"|Shell hook|End of shell hook)"
     r"|ASYNC DELEGATION|Background process|INTERNAL (?:NOTIFICATION|CONTEXT)|SYSTEM\b|System(?: note)?:"
     r"|(?:PRIOR )?CONTEXT\b|Runtime note:|OUT-OF-BAND USER MESSAGE|Planning state preserved|Your active task list))"
 )

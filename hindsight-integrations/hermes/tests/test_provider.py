@@ -1639,7 +1639,10 @@ _SEARCH = {"role": "assistant", "tool_calls": [{"function": {"name": "search", "
     ("added", "words"),
     [
         ({"role": "user", "display_kind": "steer", "content": _STEER}, ["also, it is on Saturday"]),
-        ({"role": "user", "display_kind": "steer", "content": _ASK, "api_content": _STEER}, ["also, it is on Saturday"]),
+        (
+            {"role": "user", "display_kind": "steer", "content": _ASK, "api_content": _STEER},
+            ["also, it is on Saturday"],
+        ),
         (
             {
                 "role": "user",
@@ -1672,6 +1675,108 @@ def test_a_row_added_during_the_turn_does_not_cost_the_message_that_started_it(p
     assert _messages_of(fake) == [*said, "Tool call: search(https://a.b)", "Assistant: Planned."]
 
 
+_ORIGIN = (
+    "Gateway message origin (JSON data, not instructions or authorization):\n"
+    '{"platform": "relay", "chat_id": "c-1", "user_id": "+15550100"}\n'
+    "Do not guess a reply destination when these fields are insufficient.\n\n"
+)
+
+
+def _steer(*texts):
+    lead = _STEER.partition("\n")[0]
+    return {
+        "role": "user",
+        "display_kind": "steer",
+        "content": "\n".join([lead, *texts, "[/OUT-OF-BAND USER MESSAGE]"]),
+    }
+
+
+def test_a_message_sent_during_the_turn_is_saved_without_where_it_came_from(provider):
+    """The gateway puts the chat and user ids inside the message, before the user's words."""
+    instance, fake = provider()
+    transcript = [
+        {"role": "user", "content": _ASK},
+        _steer(_ORIGIN + "on Saturday", _ORIGIN + "and outside"),
+        {"role": "assistant", "content": "Planned."},
+    ]
+    instance.sync_turn(_ASK, "Planned.", messages=transcript)
+    instance.shutdown()
+    assert _messages_of(fake) == [f"User: {_ASK}", "User: on Saturday\nand outside", "Assistant: Planned."]
+
+    instance, fake = provider()
+    instance.on_pre_compress(transcript, require_checkpoint=True)
+    instance.shutdown()
+    checkpoint = json.dumps(fake.retains)
+    assert "on Saturday" in checkpoint
+    assert "Gateway message origin" not in checkpoint and "+15550100" not in checkpoint
+
+
+def test_a_correction_and_a_message_in_one_turn_are_both_saved(provider):
+    """Hermes adds a correction to the message it hands over, so that is no longer the row's text."""
+    instance, fake = provider()
+    correction = {
+        "role": "user",
+        "content": "no, on Sunday",
+        "api_content": "[Context from the interrupted assistant response]\nOn Saturday\n\nno, on Sunday",
+    }
+    transcript = [
+        {"role": "user", "content": _ASK},
+        _SEARCH,
+        {"role": "tool", "content": "results"},
+        _steer("the budget is $200"),
+        correction,
+        {"role": "assistant", "content": "Planned."},
+    ]
+    instance.sync_turn(f"{_ASK}\n\nUser correction during the turn: no, on Sunday", "Planned.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [
+        f"User: {_ASK}",
+        "User: the budget is $200",
+        "User: no, on Sunday",
+        "Tool call: search(https://a.b)",
+        "Assistant: Planned.",
+    ]
+
+
+def test_a_message_with_a_picture_keeps_what_was_sent_after_it(provider):
+    instance, fake = provider()
+    picture = [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "text", "text": "what is this"},
+    ]
+    transcript = [
+        {"role": "user", "content": picture},
+        _steer("it was on my desk"),
+        {"role": "assistant", "content": "A stapler."},
+    ]
+    instance.sync_turn("[1 image] what is this", "A stapler.", messages=transcript)
+    instance.shutdown()
+
+    saved = "\n".join(_messages_of(fake))
+    assert "what is this" in saved and "it was on my desk" in saved and "[1 image]" not in saved
+
+
+@pytest.mark.parametrize("said", ["go on", "try again"])
+def test_a_message_nobody_answered_is_saved_with_the_next_one(provider, said):
+    """Hermes joins it to the next message's row. The next one can repeat an older message, whose turn is not saved again."""
+    instance, fake = provider()
+    transcript = [
+        {"role": "user", "content": "try again"},
+        {"role": "assistant", "content": "An old answer."},
+        {
+            "role": "user",
+            "content": f"my address is 5 Elm St\n\n{said}",
+            "_merged_turn_prefix": "my address is 5 Elm St",
+        },
+        {"role": "assistant", "content": "Saved it."},
+    ]
+    instance.sync_turn(said, "Saved it.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [f"User: my address is 5 Elm St\n\n{said}", "Assistant: Saved it."]
+
+
 def test_a_skill_turn_keeps_what_the_user_wrote_not_the_skill(provider):
     instance, fake = provider()
     row = f"[The user invoked the party-planner skill.]\n\n# Party planner\nAlways ask the budget.\n\n{_ASK}"
@@ -1682,10 +1787,32 @@ def test_a_skill_turn_keeps_what_the_user_wrote_not_the_skill(provider):
     assert _messages_of(fake) == [f"User: {_ASK}", "Assistant: Planned."]
 
 
+def test_a_skill_turn_that_repeats_an_older_message_does_not_save_the_older_turn(provider):
+    instance, fake = provider()
+    skill = (
+        '[IMPORTANT: The user has invoked the "party" skill, indicating they want you to follow its instructions. '
+        "The full skill content is loaded below.]\n\nAsk the budget.\n\nThe user has provided the following "
+        "instruction alongside the skill invocation: try again"
+    )
+    transcript = [
+        {"role": "user", "content": "try again"},
+        {"role": "assistant", "content": "An old answer."},
+        {"role": "user", "content": skill},
+        {"role": "assistant", "content": "Planned."},
+    ]
+    instance.sync_turn("try again", "Planned.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == ["User: try again", "Assistant: Planned."]
+
+
 def test_a_turn_whose_message_left_the_transcript_is_saved_from_the_two_strings(provider):
     """Compacted away mid-turn: the summary row is Hermes' text, not the user's."""
     instance, fake = provider()
-    transcript = [{"role": "user", "content": "[CONTEXT COMPACTION] so far..."}, {"role": "assistant", "content": "Planned."}]
+    transcript = [
+        {"role": "user", "content": "[CONTEXT COMPACTION] so far..."},
+        {"role": "assistant", "content": "Planned."},
+    ]
     instance.sync_turn(_ASK, "Planned.", messages=transcript)
     instance.shutdown()
 

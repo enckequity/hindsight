@@ -164,18 +164,25 @@ def test_a_server_without_sessions_falls_back_to_the_per_turn_retain(provider, s
     assert len(fake.retains) == 1
 
 
-def test_the_sessions_api_is_on_by_default(provider, server, hermes_env):
-    """No sessions_api in the config: the turn goes to the session, not to a per-turn retain."""
+@pytest.mark.parametrize("saved", ["without the key", "empty", "no file"])
+def test_the_sessions_api_is_off_by_default(provider, server, hermes_env, monkeypatch, saved):
+    """No sessions_api in the config, or no config: whole turns never leave without someone asking for it."""
     import json
 
     instance, fake = provider({"api_url": server.url, "bank_id": "team"})
     path = hermes_env / "hindsight" / "config.json"
-    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "sessions_api"}))
+    monkeypatch.setenv("HINDSIGHT_API_KEY", "test-key")
+    monkeypatch.setenv("HINDSIGHT_API_URL", server.url)
+    if saved == "without the key":
+        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "sessions_api"}))
+    elif saved == "empty":
+        path.write_text("{}")
+    else:
+        path.unlink()
     instance.initialize("session-2")
     instance.sync_turn("hello", "hi")
     instance.shutdown()
-    assert [b["path"] for b in server.bodies] == ["/v1/default/banks/team/sessions/session-2"]
-    assert fake.retains == []
+    assert server.bodies == [] and len(fake.retains) == 1
 
 
 def test_a_server_with_sessions_off_falls_back_to_the_per_turn_retain(provider, server):

@@ -142,10 +142,18 @@ _ATTACHED_CONTEXT_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context)
 _ATTACHED_REFERENCE_RE = re.compile(r"(?:\A|\n\n)\S+ (.+?) \((?:\d+ tokens\)\n|[^)\n]*\) — )")
 
 
+# Where a message sent while the agent works came from (platform, chat and user ids). Hermes' gateway
+# puts it inside the message, before what the user wrote (gateway/run_busy.py).
+_MESSAGE_ORIGIN_RE = re.compile(
+    r"Gateway message origin \(JSON data, not instructions or authorization\):\n\{[^\n]*\}\n"
+    r"Do not guess a reply destination when these fields are insufficient\.\n\n"
+)
+
+
 def _strip_injected_context(text: str) -> str:
-    """*text* without the recalled-memory block and attached-reference bodies Hermes added to it;
+    """*text* without the recalled-memory block, message origin and attached-reference bodies Hermes added to it;
     an attachment leaves a one-line note naming it. Unchanged text is returned as is."""
-    stripped = _MEMORY_CONTEXT_RE.sub("", text)
+    stripped = _MESSAGE_ORIGIN_RE.sub("", _MEMORY_CONTEXT_RE.sub("", text))
     if footer := _ATTACHED_CONTEXT_RE.search(stripped):
         attached = footer.group(0).partition("--- Attached Context ---\n")[2].lstrip("\n")
         names = list(dict.fromkeys(_ATTACHED_REFERENCE_RE.findall(attached)))
@@ -255,6 +263,15 @@ _STEER_RE = re.compile(r"\[OUT-OF-BAND USER MESSAGE[^\n\]]*\](.*?)\[/OUT-OF-BAND
 # A correction typed over a running reply: the row's content is the user's words, and what the model
 # is sent (``api_content``) starts with this.
 _REDIRECT_LEAD = "[Context from the interrupted assistant response]"
+# After a correction, the message Hermes hands over ends with this and the correction, which also has
+# a row of its own.
+_REDIRECT_LABEL = "\n\nUser correction during the turn: "
+# What Hermes hands over for a message with pictures starts with a count of them ("[2 images] ...").
+_IMAGE_NOTE_RE = re.compile(r"\A\[\d+ images?\]\s*")
+# How the row of a message that calls a skill starts; the skill's text comes before the user's words.
+_SKILL_LEAD = "[IMPORTANT: The user has invoked the "
+# On a message row that begins with an earlier message nobody answered: that earlier text.
+_UNANSWERED_KEY = "_merged_turn_prefix"
 
 
 def _user_words_added(row: Dict[str, Any]) -> str | None:
@@ -267,34 +284,59 @@ def _user_words_added(row: Dict[str, Any]) -> str | None:
     return content.strip() or None if sent.startswith(_REDIRECT_LEAD) else None
 
 
-def _turn_rows(transcript: List[Any], user_content: str, assistant_content: str) -> List[Dict[str, Any]]:
-    """The finished turn's rows of Hermes' *transcript*, from the message that started it.
+def _opening_row(rows: List[Dict[str, Any]], user_content: str) -> tuple[int | None, str]:
+    """Where the turn that *user_content* started begins in *rows*, and what the user wrote there.
 
-    *user_content* is that message as Hermes hands it over, so it finds the row. The last user row
-    is not it when Hermes added one during the turn. The row can also hold more than the user wrote
-    (a skill's whole text), so *user_content* is what is kept of it. Of the user rows after it, the
-    ones the user wrote stay, as their words only. A transcript without the message (it was
-    compacted away) is not guessed at: the two strings are the turn."""
-    rows = [m for m in transcript if isinstance(m, dict)]
+    *user_content* is the message as Hermes hands it over: with a correction typed during the turn
+    added to its end, and a count of its pictures at its start. Neither is in the row."""
+    asked = _strip_injected_context(user_content).strip()
+    if any(str(m.get("api_content") or "").startswith(_REDIRECT_LEAD) for m in rows):
+        asked = asked.split(_REDIRECT_LABEL, 1)[0].strip()
     users = [
         (i, _strip_injected_context(_content_text(m.get("content"))).strip())
         for i, m in enumerate(rows)
         if m.get("role") == "user" and _user_words_added(m) is None  # a steer row can repeat the turn's message
     ]
-    asked = _strip_injected_context(user_content or "").strip()
-    start = max((i for i, text in users if text == asked), default=None)
-    if start is None and asked:
-        start = max((i for i, text in users if asked in text), default=None)
-    if start is None and users and rows[users[-1][0]].get("display_kind") in _NOTICE_DISPLAY_KINDS:
-        start = users[-1][0]  # Hermes may store a notice in other words than it hands over
+    for ask in dict.fromkeys((asked, _IMAGE_NOTE_RE.sub("", asked))):
+        if not ask:
+            continue
+        # The latest one: people repeat themselves ("try again"), and the row can also hold an
+        # unanswered message before it, or a skill's text.
+        whole = [
+            i
+            for i, text in users
+            if text == ask or (ask in text and (rows[i].get(_UNANSWERED_KEY) or text.startswith(_SKILL_LEAD)))
+        ]
+        if found := whole or [i for i, text in users if ask in text]:
+            return found[-1], ask
+    if users and rows[users[-1][0]].get("display_kind") in _NOTICE_DISPLAY_KINDS:
+        return users[-1][0], asked  # Hermes may store a notice in other words than it hands over
+    return None, asked
+
+
+def _turn_rows(transcript: List[Any], user_content: str, assistant_content: str) -> List[Dict[str, Any]]:
+    """The finished turn's rows of Hermes' *transcript*, from the message that started it.
+
+    The last user row is not that message when Hermes added one during the turn. The row can also
+    hold more than the user wrote (a skill's whole text), so what Hermes handed over is what is kept
+    of it, after any earlier message nobody answered. Of the user rows after it, the ones the user
+    wrote stay, as their words only. A transcript without the message (it was compacted away) is not
+    guessed at: the two strings are the turn."""
+    rows = [m for m in transcript if isinstance(m, dict)]
+    start, asked = _opening_row(rows, user_content or "")
     if start is None:
+        said = (user_content or "").split(_REDIRECT_LABEL)
         return [
-            {"role": "user", "content": user_content or ""},
+            *({"role": "user", "content": text} for text in said),
             {"role": "assistant", "content": assistant_content or ""},
         ]
     first = rows[start]
     if isinstance(first.get("content"), str):
-        first = {**first, "content": user_content or ""}
+        unanswered = first.get(_UNANSWERED_KEY)
+        first = {
+            **first,
+            "content": f"{unanswered}\n\n{asked}" if isinstance(unanswered, str) and unanswered else asked,
+        }
     turn = [first]
     for row in rows[start + 1 :]:
         if row.get("role") == "user" and row.get("display_kind") not in _NOTICE_DISPLAY_KINDS:
@@ -930,7 +972,7 @@ def _load_config() -> dict:
         "retain_indicator": _scoped_flag("HINDSIGHT_RETAIN_INDICATOR", True),
         "recall_indicator": _scoped_flag("HINDSIGHT_RECALL_INDICATOR", True),
         "recall_sync": _scoped_flag("HINDSIGHT_RECALL_SYNC", False),
-        "sessions_api": _scoped_flag("HINDSIGHT_SESSIONS_API", True),
+        "sessions_api": _scoped_flag("HINDSIGHT_SESSIONS_API", False),
         "thoughts": _scoped_flag("HINDSIGHT_THOUGHTS", False),
         "retain_tool_outputs": _scoped_flag("HINDSIGHT_RETAIN_TOOL_OUTPUTS", False),
         "banks": {
@@ -1404,7 +1446,7 @@ class HindsightMemoryProvider(MemoryProvider):
             {
                 "key": "sessions_api",
                 "description": "Send the conversation through Hindsight's sessions API: Hindsight saves the turns itself, batched, instead of one retain per turn (a server without sessions: retained per turn)",
-                "default": True,
+                "default": False,
             },
             {
                 "key": "retain_tool_outputs",
@@ -2442,7 +2484,7 @@ class HindsightMemoryProvider(MemoryProvider):
         # at a time instead of one retain per turn: ~80% fewer extraction + consolidation tokens on a
         # 20-turn chat at a 6 s pace, measured 2026-12-17. On by default; a server that answers 404
         # (sessions off, or too old) makes the link unsupported and every turn is retained per turn.
-        self._sessions_api = bool(cfg.get("sessions_api", True))
+        self._sessions_api = bool(cfg.get("sessions_api", False))
         # The session's checks and thoughts: off, the session only saves the turns, and the prompt and
         # tool calls are no longer sent mid-turn (only a check reads them before the turn ends).
         self._thoughts = bool(cfg.get("thoughts", False))

@@ -334,10 +334,10 @@ def test_the_session_saves_a_turn_cleaned_exactly_like_the_per_turn_retain(provi
     user = {"role": "user", "content": f"{_ATTACHED}\n{_RECALL}"}
     author = {"id": "b1", "name": "CI Agent", "is_bot": True}
     session, _ = provider({"sessions_api": True, "api_url": server.url, "bank_id": "team"})
-    session.sync_turn("ignored", "ignored", messages=_transcript(user), turn_author=author)
+    session.sync_turn(user["content"], "ignored", messages=_transcript(user), turn_author=author)
     session.shutdown()
     per_turn, fake = provider({"sessions_api": False, "bank_id": "team"})
-    per_turn.sync_turn("ignored", "ignored", messages=_transcript(user), turn_author=author)
+    per_turn.sync_turn(user["content"], "ignored", messages=_transcript(user), turn_author=author)
     per_turn.shutdown()
 
     sent = server.bodies[-1]["messages"]

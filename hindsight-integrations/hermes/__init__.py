@@ -216,11 +216,9 @@ def _format_arguments(arguments: Any) -> str:
 
 
 def _tool_call_lines(messages: List[Any] | None) -> List[str]:
-    """One "Tool call: name(url, ...)" line per tool call the agent made this turn, i.e. after the
-    last user message of Hermes' transcript. Only web addresses are kept; outputs dropped."""
-    transcript = _parse_transcript(messages or [])
-    last_user = max((i for i, m in enumerate(transcript) if m.role == "user"), default=-1)
-    calls = [call.function for m in transcript[last_user + 1 :] if m.role == "assistant" for call in m.tool_calls]
+    """One "Tool call: name(url, ...)" line per tool call in *messages*, one turn's rows. Only web
+    addresses are kept; outputs dropped."""
+    calls = [call.function for m in _parse_transcript(messages or []) if m.role == "assistant" for call in m.tool_calls]
     lines = [f"Tool call: {fn.name}({_format_arguments(fn.arguments)})" for fn in calls[:_MAX_TOOL_CALLS_PER_TURN]]
     if len(calls) > _MAX_TOOL_CALLS_PER_TURN:
         lines.append(f"... and {len(calls) - _MAX_TOOL_CALLS_PER_TURN} more tool calls")
@@ -249,6 +247,63 @@ def _content_text(content: Any) -> str:
     if isinstance(content, list):
         return "\n".join(p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
     return ""
+
+
+# Hermes delivers a message sent while the agent works as a user row wrapped in this marker (its
+# session_rules/turns.py, which finds an older row by the same stable lead).
+_STEER_RE = re.compile(r"\[OUT-OF-BAND USER MESSAGE[^\n\]]*\](.*?)\[/OUT-OF-BAND USER MESSAGE\]", re.DOTALL)
+# A correction typed over a running reply: the row's content is the user's words, and what the model
+# is sent (``api_content``) starts with this.
+_REDIRECT_LEAD = "[Context from the interrupted assistant response]"
+
+
+def _user_words_added(row: Dict[str, Any]) -> str | None:
+    """What the user wrote in a user row Hermes added after the turn's first one, or None when
+    Hermes wrote the row itself (the iteration-limit request, a nudge to go on or to finish)."""
+    content, sent = _content_text(row.get("content")), row.get("api_content")
+    sent = sent if isinstance(sent, str) else ""
+    if steer := _STEER_RE.search(content) or _STEER_RE.search(sent):
+        return steer.group(1).strip() or None
+    return content.strip() or None if sent.startswith(_REDIRECT_LEAD) else None
+
+
+def _turn_rows(transcript: List[Any], user_content: str, assistant_content: str) -> List[Dict[str, Any]]:
+    """The finished turn's rows of Hermes' *transcript*, from the message that started it.
+
+    *user_content* is that message as Hermes hands it over, so it finds the row. The last user row
+    is not it when Hermes added one during the turn. The row can also hold more than the user wrote
+    (a skill's whole text), so *user_content* is what is kept of it. Of the user rows after it, the
+    ones the user wrote stay, as their words only. A transcript without the message (it was
+    compacted away) is not guessed at: the two strings are the turn."""
+    rows = [m for m in transcript if isinstance(m, dict)]
+    users = [
+        (i, _strip_injected_context(_content_text(m.get("content"))).strip())
+        for i, m in enumerate(rows)
+        if m.get("role") == "user" and _user_words_added(m) is None  # a steer row can repeat the turn's message
+    ]
+    asked = _strip_injected_context(user_content or "").strip()
+    start = max((i for i, text in users if text == asked), default=None)
+    if start is None and asked:
+        start = max((i for i, text in users if asked in text), default=None)
+    if start is None and users and rows[users[-1][0]].get("display_kind") in _NOTICE_DISPLAY_KINDS:
+        start = users[-1][0]  # Hermes may store a notice in other words than it hands over
+    if start is None:
+        return [
+            {"role": "user", "content": user_content or ""},
+            {"role": "assistant", "content": assistant_content or ""},
+        ]
+    first = rows[start]
+    if isinstance(first.get("content"), str):
+        first = {**first, "content": user_content or ""}
+    turn = [first]
+    for row in rows[start + 1 :]:
+        if row.get("role") == "user" and row.get("display_kind") not in _NOTICE_DISPLAY_KINDS:
+            words = _user_words_added(row)
+            if words is None:
+                continue
+            row = {"role": "user", "content": words}
+        turn.append(row)
+    return turn
 
 
 def _clean_tool_call(call: Any) -> Any:
@@ -2815,7 +2870,7 @@ class HindsightMemoryProvider(MemoryProvider):
             return ""
         return thoughts_block(thoughts) if thoughts else ""
 
-    def _sync_session_turn(self, transcript: list[dict[str, Any]], bot_label: str | None) -> bool:
+    def _sync_session_turn(self, rows: list[dict[str, Any]], bot_label: str | None) -> bool:
         """Send the finished turn into the session; False when there is no session to send it to."""
         link = self._session()
         if link is None:
@@ -2826,7 +2881,7 @@ class HindsightMemoryProvider(MemoryProvider):
         # Ids first, then the shared cleanup (as the per-turn retain does): a dropped row must not
         # shift the ids of the rows after it.
         turn = _clean_turn(
-            turn_messages(transcript, self._turn_label(), self._sent_calls),
+            turn_messages(rows, self._turn_label(), self._sent_calls),
             bot_label,
             tool_outputs=self._retain_tool_outputs,
         )
@@ -3137,15 +3192,12 @@ class HindsightMemoryProvider(MemoryProvider):
         if session_id:
             self._session_id = str(session_id).strip()
         # An older Hermes sends no transcript: the two strings are the turn.
-        transcript = messages or [
-            {"role": "user", "content": user_content or ""},
-            {"role": "assistant", "content": assistant_content or ""},
-        ]
+        rows = _turn_rows(messages or [], user_content, assistant_content)
         bot_label = _bot_label(turn_author)
-        if not self._shutting_down.is_set() and self._sync_session_turn(transcript, bot_label):
-            self._retain_turn_to_extra_banks(transcript, bot_label)
+        if not self._shutting_down.is_set() and self._sync_session_turn(rows, bot_label):
+            self._retain_turn_to_extra_banks(rows, bot_label)
             return
-        turn = _clean_turn(turn_messages(transcript, 0), bot_label)
+        turn = _clean_turn(turn_messages(rows, 0), bot_label)
         why = (
             "auto_retain disabled"
             if not self._auto_retain
@@ -3206,14 +3258,14 @@ class HindsightMemoryProvider(MemoryProvider):
             self._session_turns.clear()
             self._last_retained_turn_count = 0
 
-    def _retain_turn_to_extra_banks(self, transcript: list[dict[str, Any]], bot_label: str | None) -> None:
+    def _retain_turn_to_extra_banks(self, rows: list[dict[str, Any]], bot_label: str | None) -> None:
         """The live session saves the turn into the primary bank only. The other write banks
         (``mirror_to_own_bank``, ``additional_banks``) get it as before, one retain per turn appended to
         the session's document. Not buffered: the buffer is flushed to every bank, the primary included."""
         extra = [bank for bank in self._write_bank_ids if bank != self._bank_id]
         if not extra or not self._auto_retain:
             return
-        turn = _clean_turn(turn_messages(transcript, 0), bot_label)
+        turn = _clean_turn(turn_messages(rows, 0), bot_label)
         if turn.skipped:
             return
         document_id, update_mode = self._resolve_retain_target(self._document_id)

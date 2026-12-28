@@ -1627,6 +1627,71 @@ def test_a_notice_hermes_wrote_is_not_retained_as_the_users_words(provider):
     ]
 
 
+_ASK = "Ava is allergic to peanuts; plan her party"
+_STEER = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output "
+    "and not a new delivery when replayed from conversation history]\nalso, it is on Saturday\n[/OUT-OF-BAND USER MESSAGE]"
+)
+_SEARCH = {"role": "assistant", "tool_calls": [{"function": {"name": "search", "arguments": '{"url": "https://a.b"}'}}]}
+
+
+@pytest.mark.parametrize(
+    ("added", "words"),
+    [
+        ({"role": "user", "display_kind": "steer", "content": _STEER}, ["also, it is on Saturday"]),
+        ({"role": "user", "display_kind": "steer", "content": _ASK, "api_content": _STEER}, ["also, it is on Saturday"]),
+        (
+            {
+                "role": "user",
+                "content": "no, on Sunday",
+                "api_content": "[Context from the interrupted assistant response]\nOn Saturday\n\nno, on Sunday",
+            },
+            ["no, on Sunday"],
+        ),
+        ({"role": "user", "content": "You've reached the maximum number of tool-calling iterations allowed."}, []),
+        ({"role": "user", "content": "This task is still running: finish it or block it."}, []),
+    ],
+    ids=["steer", "steer-in-sidecar", "redirect", "iteration-limit", "kanban-nudge"],
+)
+def test_a_row_added_during_the_turn_does_not_cost_the_message_that_started_it(provider, added, words):
+    """The turn starts at the user's message, not at the last user row: Hermes adds rows as it works."""
+    instance, fake = provider()
+    transcript = [
+        {"role": "user", "content": "an earlier question"},
+        {"role": "assistant", "content": "An earlier answer."},
+        {"role": "user", "content": _ASK},
+        _SEARCH,
+        {"role": "tool", "content": "results"},
+        added,
+        {"role": "assistant", "content": "Planned."},
+    ]
+    instance.sync_turn(_ASK, "Planned.", messages=transcript)
+    instance.shutdown()
+
+    said = [f"User: {text}" for text in (_ASK, *words)]
+    assert _messages_of(fake) == [*said, "Tool call: search(https://a.b)", "Assistant: Planned."]
+
+
+def test_a_skill_turn_keeps_what_the_user_wrote_not_the_skill(provider):
+    instance, fake = provider()
+    row = f"[The user invoked the party-planner skill.]\n\n# Party planner\nAlways ask the budget.\n\n{_ASK}"
+    transcript = [{"role": "user", "content": row}, {"role": "assistant", "content": "Planned."}]
+    instance.sync_turn(_ASK, "Planned.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [f"User: {_ASK}", "Assistant: Planned."]
+
+
+def test_a_turn_whose_message_left_the_transcript_is_saved_from_the_two_strings(provider):
+    """Compacted away mid-turn: the summary row is Hermes' text, not the user's."""
+    instance, fake = provider()
+    transcript = [{"role": "user", "content": "[CONTEXT COMPACTION] so far..."}, {"role": "assistant", "content": "Planned."}]
+    instance.sync_turn(_ASK, "Planned.", messages=transcript)
+    instance.shutdown()
+
+    assert _messages_of(fake) == [f"User: {_ASK}", "Assistant: Planned."]
+
+
 def test_a_checkpoint_leaves_out_hermes_notices(provider):
     instance, client = provider()
     messages = [
